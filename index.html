@@ -129,6 +129,24 @@ tfoot td{font-weight:700;border-top:2px solid var(--fg)}
 .daybtns{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 .row input:disabled{background:var(--accent-soft);border-color:transparent;color:var(--fg);opacity:1}
 @media(max-width:520px){.day{min-height:50px;padding:3px 3px}.day .h{font-size:11px}}
+.imp{display:grid;grid-template-columns:minmax(0,1fr) 92px auto;gap:8px;align-items:center;padding:8px 0;border-top:1px solid var(--line)}
+.imp:first-of-type{border-top:0}
+.imp .who{font-weight:700}
+.imp small{display:block;color:var(--muted);font-size:12px}
+.imp small.ask{color:var(--warn)}
+.imp input{width:100%;text-align:right}
+.imp .unit{font-size:12px;color:var(--muted)}
+.seg{display:flex;gap:4px}
+.seg button{border:1px solid var(--line);background:var(--surface);border-radius:7px;padding:5px 9px;cursor:pointer;white-space:nowrap}
+.seg button[aria-pressed="true"]{background:var(--accent);color:var(--accent-fg);border-color:var(--accent);font-weight:700}
+.seg button.out[aria-pressed="true"]{background:var(--minus-soft);color:var(--minus);border-color:var(--minus)}
+.imp.done{opacity:.85}
+.impbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px}
+.impbox{border:1px dashed var(--line);border-radius:8px;padding:10px;margin-bottom:10px}
+.impgrp{font-size:12px;color:var(--muted);margin:12px 0 2px;font-weight:700}
+.impn{color:var(--accent)!important}
+.impn.warn{color:var(--warn)!important}
+@media(max-width:520px){.imp{grid-template-columns:minmax(0,1fr) 76px;}.imp .seg{grid-column:1/-1;justify-content:flex-end}}
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(20px + env(safe-area-inset-bottom,0px));background:var(--fg);color:var(--bg);padding:8px 16px;border-radius:8px;font-size:14px}
 </style>
 <style>:root{padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}body{margin:0}[hidden]{display:none!important}</style>
@@ -179,7 +197,7 @@ function defaults(){
       {id:'ins',name:'勞健保',def:'3175'},
       {id:'pen',name:'勞退自提6%',def:'0'}
     ],
-    months:{}
+    months:{},imports:{}
   };
 }
 function load(){
@@ -189,6 +207,7 @@ function load(){
 // 公開網址版不內含任何薪資資料;歷史紀錄請用「設定 → 備份與還原」貼上匯入
 const XLS_HIST={};
 let S=load();
+S.imports=S.imports||{};
 function importHist(overwrite){
   let n=0,skip=0;
   for(const[ym,h]of Object.entries(XLS_HIST)){
@@ -229,14 +248,17 @@ function calc(ym){
     return {gross,ded,net,hours,avg:hours>0?net/hours:null,lines:[],dl:[],hist:true};
   }
   let gross=0,hours=0;const lines=[];
+  const imp=impTotals(ym);
   for(const it of S.items){
     const raw=m.q?.[it.id];
     const ds=it.mode==='rate'?daySum(m,it.id):null;
     const e=ds!=null?{v:ds,ok:true}:ev(raw!==undefined&&raw!==''?raw:it.def);
     const rate=m.r?.[it.id]!==undefined&&m.r[it.id]!==''?Number(m.r[it.id]):it.rate;
-    const amt=it.mode==='rate'?e.v*(rate||0):e.v;
-    gross+=amt; if(it.hours&&it.mode==='rate')hours+=e.v;
-    lines.push({id:it.id,amt,ok:e.ok,rate,qty:e.v,fromDays:ds!=null});
+    // 居家紀錄匯入且判別為「計入」的筆數,加在手動輸入之上
+    const x=imp[it.id]||{qty:0,amt:0,hrs:0,n:0};
+    const amt=(it.mode==='rate'?(e.v+x.qty)*(rate||0):e.v)+x.amt;
+    gross+=amt; if(it.hours&&it.mode==='rate')hours+=e.v+x.qty+x.hrs;
+    lines.push({id:it.id,amt,ok:e.ok,rate,qty:e.v,fromDays:ds!=null,imp:x});
   }
   let ded=0;const dl=[];
   for(const d of S.deds){
@@ -246,6 +268,162 @@ function calc(ym){
   }
   const net=gross-ded;
   return {gross,ded,net,hours,avg:hours>0?net/hours:null,lines,dl};
+}
+/* ---------- 居家紀錄匯入 ---------- */
+// 從「居家物理治療管理系統」統計頁的「匯出給薪資計算本」匯入訪視、收據、里程。
+// 流程:匯入 → 系統預判 → 你逐筆按「計入/不計入」→ 鎖定當月。只有按了「計入」的才算進薪資。
+// 資料只存在這個瀏覽器(跟其他薪資紀錄一樣),不會上傳。
+const IMP_DEF={ltcMode:'hours',ltcFixed:'1',ltcPer:'0',selfPct:'100',tripMode:'cost',tripKm:'0',map:{ltc:'care',self:'self',trip:'extra'}};
+function impSet(){const o=S.impSet||{};S.impSet={...IMP_DEF,...o,map:{...IMP_DEF.map,...(o.map||{})}};return S.impSet}
+const str=(v,n)=>String(v??'').slice(0,n);
+const num=v=>{const n=Number(v);return Number.isFinite(n)?n:0};
+function cleanImp(x){
+  if(!x||typeof x!=='object')return null;
+  const date=str(x.date,10),src=str(x.src,80);
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!src)return null;
+  const b={src,date,ym:date.slice(0,7),kind:x.kind};
+  if(x.kind==='visit')return {...b,track:x.track==='ltc'?'ltc':'self_pay',who:str(x.who,12),start:str(x.start,5),end:str(x.end,5),
+    hours:Math.max(0,num(x.hours)),status:['signed','draft','no_show'].includes(x.status)?x.status:'draft',code:str(x.service_code,20),
+    amount:num(x.amount),rc:Array.isArray(x.receipts)?x.receipts.slice(0,20).map(r=>({n:str(r?.number,20),a:num(r?.amount),v:!!r?.voided})):[]};
+  if(x.kind==='receipt')return {...b,who:str(x.who,12),n:str(x.number,20),amount:num(x.amount),voided:!!x.voided};
+  if(x.kind==='trip')return {...b,km:Math.max(0,num(x.km)),cost:Math.max(0,num(x.cost)),mode:str(x.mode,10)};
+  return null;
+}
+const SIGKEYS=['kind','date','track','who','start','end','hours','status','code','amount','rc','n','voided','km','cost','mode'];
+const sigOf=e=>JSON.stringify(SIGKEYS.map(k=>e[k]??null));
+function importRecords(text){
+  let o;try{o=JSON.parse(String(text).trim())}catch(_){return {err:'看不懂這段內容。請貼上居家紀錄系統「匯出給薪資計算本」複製的文字,或選那個 .json 檔。'}}
+  if(!o||o.format!=='physio-payroll'||!Array.isArray(o.items))return {err:'這不是居家紀錄系統的薪資匯出資料。'};
+  if(o.version!==1)return {err:'這份匯出檔的版本比薪資計算本新,請先更新薪資計算本。'};
+  const r={add:0,upd:0,same:0,locked:0,bad:0,months:[]};
+  for(const raw of o.items){
+    const x=cleanImp(raw);if(!x){r.bad++;continue}
+    const old=S.imports[x.src],sig=sigOf(x);
+    if(old&&old.sig===sig){r.same++;continue}
+    if(S.months[x.ym]?.impLock||(old&&S.months[old.ym]?.impLock)){r.locked++;continue}
+    // 來源有變(例如簽章了、時間改了):重新預判,先前的判別要重做
+    S.imports[x.src]={...x,sig,dec:null,val:'',upd:!!old};
+    old?r.upd++:r.add++;
+    ensure(x.ym);if(!r.months.includes(x.ym))r.months.push(x.ym);
+  }
+  save();return r;
+}
+const grpOf=e=>e.kind==='trip'?'trip':e.kind==='visit'&&e.track==='ltc'?'ltc':'self';
+const GRP_LABEL={ltc:'長照',self:'自費',trip:'交通里程'};
+function predict(e){
+  if(e.kind==='trip')return {dec:'out',why:'交通里程只記錄'};
+  if(e.kind==='receipt')return e.voided?{dec:'out',why:'已作廢'}:{dec:'ask',why:'收據沒連到訪視,請判別'};
+  if(e.status==='no_show')return {dec:'out',why:'個案未到'};
+  if(e.status==='draft')return {dec:'out',why:'未簽章,簽章後重新匯入'};
+  if(e.track==='ltc')return {dec:'in',why:'長照已簽章'};
+  return e.amount>0?{dec:'in',why:'自費有收據'}:{dec:'ask',why:'缺收據,請填金額'};
+}
+const targetOf=e=>impSet().map[grpOf(e)];
+// 'h':填時數(長照按時數或固定時數,且計入時數×時薪的項目);'a':填金額
+function valKind(e){const it=S.items.find(i=>i.id===targetOf(e));return grpOf(e)==='ltc'&&impSet().ltcMode!=='per'&&it&&it.mode==='rate'?'h':'a'}
+function defVal(e){
+  const s=impSet(),g=grpOf(e);
+  if(g==='ltc'){
+    if(s.ltcMode==='per')return ev(s.ltcPer).v;
+    return valKind(e)==='h'?(s.ltcMode==='fixed'?ev(s.ltcFixed).v:e.hours):0;
+  }
+  if(g==='self')return Math.round(e.amount*ev(s.selfPct).v/100);
+  return s.tripMode==='km'?Math.round(e.km*ev(s.tripKm).v):e.cost;
+}
+const curVal=e=>e.val!==''&&e.val!=null?ev(e.val).v:defVal(e);
+function contrib(e){
+  if(e.fz)return e.fz.dec==='in'&&e.fz.item?e.fz:null;
+  if(e.dec!=='in')return null;
+  const id=targetOf(e);if(!S.items.some(i=>i.id===id))return null;
+  const v=curVal(e);
+  return valKind(e)==='h'?{item:id,qty:v,amt:0,hrs:0}:{item:id,qty:0,amt:v,hrs:grpOf(e)==='ltc'?e.hours:0};
+}
+const impOf=ym=>Object.values(S.imports||{}).filter(e=>e.ym===ym).sort((a,b)=>(a.date+(a.start||'99')+a.src).localeCompare(b.date+(b.start||'99')+b.src));
+function impTotals(ym){
+  const t={};
+  for(const e of impOf(ym)){const c=contrib(e);if(!c)continue;
+    const x=t[c.item]||(t[c.item]={qty:0,amt:0,hrs:0,n:0});x.qty+=c.qty;x.amt+=c.amt;x.hrs+=c.hrs;x.n++}
+  return t;
+}
+function impDesc(e){
+  if(e.kind==='trip')return `里程 ${fmtH(e.km)} 公里・費用 ${money(e.cost)} 元`;
+  if(e.kind==='receipt')return `收據 ${esc(e.n)}・${money(e.amount)} 元${e.voided?'(已作廢)':''}`;
+  const t=`${e.track==='ltc'?'長照':'自費'}${e.code?' '+esc(e.code):''} ${esc(e.start)}–${esc(e.end)}・${fmtH(e.hours)} 小時`;
+  if(e.track!=='ltc'&&e.rc.length)return t+'・收據 '+e.rc.map(r=>money(r.a)+(r.v?'(作廢)':'')).join('、');
+  return t;
+}
+function impRow(e,locked){
+  const p=predict(e),d=e.fz?e.fz.dec:e.dec,k=valKind(e);
+  const why=d?`已判別:${d==='in'?'計入':'不計入'}・${p.why}`:`預判:${p.dec==='in'?'計入':p.dec==='out'?'不計入':'待你判別'}・${p.why}`;
+  const shown=e.fz?(e.fz.qty||e.fz.amt||0):curVal(e);
+  return `<div class="imp${d?' done':''}" data-src="${esc(e.src)}">
+    <div><span class="who">${Number(e.date.slice(5,7))}/${Number(e.date.slice(8))}${e.who?' '+esc(e.who):''}</span> ${impDesc(e)}
+      <small class="${!d&&p.dec==='ask'?'ask':''}">${esc(why)}${e.upd&&!d?'・來源有更新':''}</small></div>
+    <label style="display:flex;align-items:center;gap:4px"><input class="num iv" inputmode="decimal" aria-label="計入的${k==='h'?'時數':'金額'}" placeholder="${esc(fmtH(defVal(e)))}" value="${esc(e.fz?fmtH(shown):e.val??'')}"${locked?' disabled':''}><span class="unit">${k==='h'?'時':'元'}</span></label>
+    <div class="seg">
+      <button data-dec="in" aria-pressed="${d==='in'}"${locked?' disabled':''}>計入</button>
+      <button class="out" data-dec="out" aria-pressed="${d==='out'}"${locked?' disabled':''}>不計入</button>
+      ${locked?'':`<button data-impdel="1" aria-label="移除這筆" title="移除這筆(重新匯入時會再出現)">✕</button>`}
+    </div></div>`;
+}
+function impPanel(ym){
+  const list=impOf(ym),m=S.months[ym]||{},locked=!!m.impLock;
+  const undec=list.filter(e=>!e.dec&&!e.fz).length;
+  const nin=list.filter(e=>(e.fz?e.fz.dec:e.dec)==='in').length,nout=list.filter(e=>(e.fz?e.fz.dec:e.dec)==='out').length;
+  const groups=['ltc','self','trip'].map(g=>{const l=list.filter(e=>grpOf(e)===g);return l.length?`<div class="impgrp">${GRP_LABEL[g]}(${l.length})</div>`+l.map(e=>impRow(e,locked)).join(''):''}).join('');
+  return `<details class="panel" id="imp"${undec||impOpen?' open':''}>
+    <summary style="cursor:pointer"><h2 style="display:inline">居家紀錄匯入</h2>
+      <span class="muted" style="font-size:13px"> ${list.length?`${list.length} 筆:計入 ${nin}・不計入 ${nout}${undec?`・<b style="color:var(--warn)">待判別 ${undec}</b>`:''}${locked?'・已鎖定':''}`:'本月還沒有匯入'}</span></summary>
+    <div style="margin-top:10px">
+    ${m.hist?'<p class="hint" style="color:var(--warn);margin-top:0">這個月是 Excel 匯入的紀錄,匯入的訪視不會算進去。要算進去,先按上方「改用目前的項目重新填寫」。</p>':''}
+    <div class="impbar">
+      ${locked?'<button class="btn" id="imp-unlock">解除鎖定</button>':`<button class="btn" id="imp-open">匯入居家紀錄</button>${list.length?`<button class="btn" id="imp-accept"${list.some(e=>!e.dec&&predict(e).dec!=='ask')?'':' disabled'}>全部接受預判</button><button class="btn primary" id="imp-lock"${undec?' disabled title="還有待判別的筆數"':''}>鎖定本月</button>`:''}`}
+    </div>
+    <div class="impbox" id="impbox" hidden>
+      <textarea id="imp-text" rows="3" style="width:100%" placeholder="貼上居家紀錄系統「匯出給薪資計算本」複製的文字" aria-label="匯入內容"></textarea>
+      <p style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0 0">
+        <button class="btn primary" id="imp-go">讀取</button>
+        <label class="btn" style="cursor:pointer">選檔案<input type="file" id="imp-file" accept=".json,application/json,text/plain" hidden></label>
+      </p>
+      <p class="hint">在居家紀錄系統的「統計」頁最下方按「下載檔案」或「複製文字」。同一筆重複匯入不會算兩次;只有你按「計入」的才算進薪資。</p>
+    </div>
+    ${groups}
+    ${list.length?`<p class="hint">計入的筆數會加在上方收入項目裡(${['ltc','self','trip'].map(g=>`${GRP_LABEL[g]} → ${esc(S.items.find(i=>i.id===impSet().map[g])?.name||'未設定')}`).join(',')}),計法在「設定 → 居家紀錄匯入」調整。${locked?'鎖定後設定變更不影響本月。':''}</p>`:''}
+    </div></details>`;
+}
+let impOpen=false;
+function impRerender(){const p=$('#imp');if(!p)return;impOpen=p.open;p.outerHTML=impPanel(cur);bindImpFile();refreshMonth()}
+function impFeedback(r){
+  if(r.err){toast(r.err);return}
+  const parts=[];if(r.add)parts.push(`新增 ${r.add} 筆`);if(r.upd)parts.push(`更新 ${r.upd} 筆`);if(r.same)parts.push(`${r.same} 筆已匯入過`);
+  if(r.locked)parts.push(`${r.locked} 筆在已鎖定的月份,未變更`);if(r.bad)parts.push(`${r.bad} 筆格式不對,略過`);
+  if(r.months.length&&!r.months.includes(cur))cur=r.months[0];
+  impOpen=true;renderMonth();toast(parts.join(',')||'沒有資料');
+}
+function bindImpFile(){
+  const f=$('#imp-file');if(!f)return;
+  f.onchange=()=>{const file=f.files&&f.files[0];if(!file)return;
+    if(file.size>2e6){toast('檔案太大,不像是薪資匯出檔');return}
+    file.text().then(t=>impFeedback(importRecords(t)),()=>toast('讀不到這個檔案'))};
+}
+function impClick(b){
+  const row=b.closest('[data-src]');
+  if(row){const e=S.imports[row.dataset.src];if(!e||e.fz)return true;
+    if(b.dataset.impdel){delete S.imports[e.src];save();impRerender();toast('已移除,重新匯入時會再出現');return true}
+    if(b.dataset.dec){e.dec=e.dec===b.dataset.dec?null:b.dataset.dec;e.upd=false;save();impRerender();return true}
+    return false}
+  const m=S.months[cur];
+  if(b.id==='imp-open'){const x=$('#impbox');x.hidden=!x.hidden;if(!x.hidden)$('#imp-text').focus();return true}
+  if(b.id==='imp-go'){impFeedback(importRecords($('#imp-text').value));return true}
+  if(b.id==='imp-accept'){let n=0;for(const e of impOf(cur)){if(e.dec||e.fz)continue;const p=predict(e);if(p.dec==='ask')continue;e.dec=p.dec;e.upd=false;n++}
+    save();impRerender();toast(`已接受 ${n} 筆預判`+(impOf(cur).some(e=>!e.dec)?',還有需要你判別的':''));return true}
+  if(b.id==='imp-lock'){if(impOf(cur).some(e=>!e.dec&&!e.fz)){toast('還有待判別的筆數');return true}
+    for(const e of impOf(cur))e.fz={dec:e.dec,...(contrib(e)||{})};
+    ensure(cur).impLock=true;save();impRerender();toast('已鎖定本月匯入');return true}
+  if(b.id==='imp-unlock'){
+    if(!b.dataset.sure){b.dataset.sure=1;b.textContent='再按一次確認解除';setTimeout(()=>{b.dataset.sure='';b.textContent='解除鎖定'},3000);return true}
+    for(const e of impOf(cur))delete e.fz;if(m)delete m.impLock;save();impRerender();toast('已解除鎖定');return true}
+  return false;
 }
 const money=n=>Math.round(n).toLocaleString('zh-TW');
 const fmtH=n=>(Math.round(n*100)/100).toLocaleString('zh-TW');
@@ -287,6 +465,7 @@ function renderHist(m){
   <div class="banner" style="background:var(--surface);border:1px solid var(--line)"><span>這個月是從 Excel 匯入的紀錄,保留當時的項目名稱;數字可以直接修改。</span>
     <button class="btn" id="toitems">改用目前的項目重新填寫</button></div>
   <div class="grid"><div>
+    ${impPanel(cur)}
     ${sec('inc','收入','元','')}
     ${sec('hrs','計入總時數的工時','小時','')}
     ${sec('ded','扣除','元','minus')}
@@ -296,7 +475,8 @@ function renderHist(m){
       <label style="grid-column:1/-1">備註<textarea id="note" rows="2">${esc(m.note??'')}</textarea></label>
     </div></div>
   </div>${summaryHTML()}</div>`;
-  refreshMonth();
+  refreshMonth();bindImpFile();
+  $('#main').onclick=e=>{const b=e.target.closest('button');if(b)impClick(b)};
   $('#ym').onchange=e=>{if(e.target.value){cur=e.target.value;renderMonth()}};
   $('#prev').onclick=()=>{cur=shift(cur,-1);renderMonth()};
   $('#next').onclick=()=>{cur=shift(cur,1);renderMonth()};
@@ -304,11 +484,16 @@ function renderHist(m){
     if(!b.dataset.sure){b.dataset.sure=1;b.textContent='再按一次確認(這個月的匯入數字會清掉)';setTimeout(()=>{b.dataset.sure='';b.textContent='改用目前的項目重新填寫'},3000);return}
     delete m.hist;save();renderMonth();toast('已改用目前的項目')};
   $('#main').oninput=e=>{
-    const t=e.target,row=t.closest('[data-h]');
+    const t=e.target;if(impInput(t))return;const row=t.closest('[data-h]');
     if(row){const[k,i]=row.dataset.h.split(':');m.hist[k][+i][1]=t.value}
     else if(t.id==='leave')m.leave=t.value;else if(t.id==='pto')m.pto=t.value;else if(t.id==='note')m.note=t.value;
     save();refreshMonth();
   };
+}
+function impInput(t){
+  if(!t.classList||!t.classList.contains('iv'))return false;
+  const row=t.closest('[data-src]'),e=row&&S.imports[row.dataset.src];if(!e||e.fz)return true;
+  e.val=t.value;t.classList.toggle('bad',!ev(t.value).ok);save();refreshMonth();return true;
 }
 function renderMonth(){
   const m=S.months[cur]||{q:{},r:{},d:{}};
@@ -318,13 +503,13 @@ function renderMonth(){
     const rate=m.r?.[it.id]??'';
     if(it.mode==='rate'){
       return `<div class="row" data-item="${it.id}">
-        <div class="nm">${esc(it.name)}<small data-orig="時數 × 時薪${it.hours?'・計入總時數':''}">時數 × 時薪${it.hours?'・計入總時數':''}</small></div>
+        <div class="nm">${esc(it.name)}<small data-orig="時數 × 時薪${it.hours?'・計入總時數':''}">時數 × 時薪${it.hours?'・計入總時數':''}</small><small class="impn" hidden></small></div>
         <input class="num q" inputmode="decimal" aria-label="${esc(it.name)}時數" placeholder="${esc(it.def||'時數')}" value="${esc(raw)}">
         <input class="num r" inputmode="decimal" aria-label="${esc(it.name)}時薪" placeholder="${it.rate}" value="${esc(rate)}">
         <div class="amt num"></div></div>`;
     }
     return `<div class="row" data-item="${it.id}">
-      <div class="nm">${esc(it.name)}<small>金額,可輸入算式</small></div>
+      <div class="nm">${esc(it.name)}<small>金額,可輸入算式</small><small class="impn" hidden></small></div>
       <input class="num q" style="grid-column:span 2" inputmode="decimal" aria-label="${esc(it.name)}金額" placeholder="${esc(it.def||'0')}" value="${esc(raw)}">
       <div class="amt num"></div></div>`;
   }).join('');
@@ -341,6 +526,7 @@ function renderMonth(){
   </div>
   <div class="grid">
     <div>
+      ${impPanel(cur)}
       <div class="panel">
         <h2>每日班表</h2>
         <div class="cal" id="cal"></div>
@@ -378,19 +564,20 @@ function renderMonth(){
     </aside>
   </div>`;
   if(selFor!==cur||!selDay||selDay>dim(cur)){selDay=cur===todayYm?now.getDate():1;selFor=cur}
-  renderCal();renderDay();refreshMonth();
+  renderCal();renderDay();refreshMonth();bindImpFile();
   $('#ym').onchange=e=>{if(e.target.value){cur=e.target.value;renderMonth()}};
   $('#prev').onclick=()=>{cur=shift(cur,-1);renderMonth()};
   $('#next').onclick=()=>{cur=shift(cur,1);renderMonth()};
   $('#copyprev').onclick=()=>{
     const p=S.months[shift(cur,-1)];
     if(!p){toast('上個月沒有資料');return}
-    const c=JSON.parse(JSON.stringify(p));c.note='';c.leave='';c.pto='';c.days={};
+    const c=JSON.parse(JSON.stringify(p));c.note='';c.leave='';c.pto='';c.days={};delete c.impLock;
     S.months[cur]=c;save();renderMonth();toast('已複製上個月內容');
   };
   const mm=$('#main');
   mm.onclick=e=>{
     const b=e.target.closest('button');if(!b)return;
+    if(b.closest('#imp')){impClick(b);return}
     const mo=()=>ensure(cur);
     if(b.dataset.day){selDay=Number(b.dataset.day);renderCal();renderDay();return}
     if(b.id==='d-prev'||b.id==='d-next'){const n=selDay+(b.id==='d-next'?1:-1);if(n>=1&&n<=dim(cur)){selDay=n;renderCal();renderDay()}return}
@@ -413,6 +600,7 @@ function renderMonth(){
   };
   mm.oninput=e=>{
     const t=e.target;if(!(t instanceof HTMLInputElement||t instanceof HTMLTextAreaElement))return;
+    if(impInput(t))return;
     const dr=t.closest('[data-dayitem]');
     if(dr){
       const mo=ensure(cur);const o=mo.days[selDay]||(mo.days[selDay]={});
@@ -525,6 +713,11 @@ function refreshMonth(){
     if(l.fromDays){q.disabled=true;q.value=fmtH(l.qty);if(sm)sm.textContent='由每日班表加總'}
     else if(q.disabled){q.disabled=false;q.value=(S.months[cur]?.q?.[l.id])??'';if(sm)sm.textContent=sm.dataset.orig}
     q.classList.toggle('bad',!l.ok);
+    const ni=$('.impn',row);
+    if(ni){const x=l.imp;ni.hidden=!(x&&x.n);
+      if(x&&x.n){const it=S.items.find(i=>i.id===l.id);const both=l.qty>0;
+        ni.textContent=`含居家紀錄匯入 ${x.n} 筆:`+[x.qty?`+${fmtH(x.qty)} 小時`:'',x.amt?`+${money(x.amt)} 元`:'',x.hrs&&it.hours&&it.mode==='rate'?`(+${fmtH(x.hrs)} 小時計入總時數)`:''].filter(Boolean).join(' ')+(both?'・這個項目也有手動填寫,匯入的會再加上去,注意別重複':'');
+        ni.classList.toggle('warn',both)}}
   }
   for(const l of c.dl){
     const row=$(`[data-ded="${l.id}"]`);if(!row)continue;
@@ -584,6 +777,37 @@ function renderYear(){
 }
 
 /* ---------- 設定 ---------- */
+function impSetPanel(){
+  const s=impSet();
+  const opts=(g,rateOnly)=>S.items.filter(i=>!rateOnly||i.mode==='rate').map(i=>`<option value="${esc(i.id)}"${s.map[g]===i.id?' selected':''}>${esc(i.name)}</option>`).join('')
+    +(S.items.some(i=>i.id===s.map[g]&&(!rateOnly||i.mode==='rate'))?'':'<option value="" selected>請選擇</option>');
+  return `<div class="panel">
+    <h2>居家紀錄匯入</h2>
+    <div class="meta">
+      <label>長照計薪方式<select id="is-ltcMode">
+        <option value="hours"${s.ltcMode==='hours'?' selected':''}>按時數(實際起訖時間)</option>
+        <option value="fixed"${s.ltcMode==='fixed'?' selected':''}>按次:每次固定時數</option>
+        <option value="per"${s.ltcMode==='per'?' selected':''}>按次:每次固定金額</option></select></label>
+      <label>長照計入項目<select id="is-map-ltc">${opts('ltc',s.ltcMode!=='per')}</select></label>
+      <label${s.ltcMode==='fixed'?'':' hidden'}>每次算幾小時<input class="num" id="is-ltcFixed" inputmode="decimal" value="${esc(s.ltcFixed)}"></label>
+      <label${s.ltcMode==='per'?'':' hidden'}>每次幾元<input class="num" id="is-ltcPer" inputmode="decimal" value="${esc(s.ltcPer)}"></label>
+      <label>自費計入比例(%)<input class="num" id="is-selfPct" inputmode="decimal" value="${esc(s.selfPct)}"></label>
+      <label>自費計入項目<select id="is-map-self">${opts('self',false)}</select></label>
+      <label>交通計入方式<select id="is-tripMode">
+        <option value="cost"${s.tripMode==='cost'?' selected':''}>實際費用</option>
+        <option value="km"${s.tripMode==='km'?' selected':''}>每公里固定金額</option></select></label>
+      <label>交通計入項目<select id="is-map-trip">${opts('trip',false)}</select></label>
+      <label${s.tripMode==='km'?'':' hidden'}>每公里幾元<input class="num" id="is-tripKm" inputmode="decimal" value="${esc(s.tripKm)}"></label>
+    </div>
+    <p class="hint">長照按時數或按次、自費全額(100%)或抽成,依你和單位的約定填。「按次:每次固定金額」時,實際時數仍會算進總時數。交通里程預設不計入,要計入就在本月頁逐筆按「計入」。改設定會重算還沒鎖定的月份;已鎖定的月份不變。</p>
+  </div>`;
+}
+function impSetInput(t,type){
+  const s=impSet(),k=t.id.slice(3);
+  if(k.startsWith('map-')){s.map[k.slice(4)]=t.value;save();return}
+  if(k==='ltcMode'||k==='tripMode'){if(type!=='change')return;s[k]=t.value;save();renderSet();return}
+  s[k]=t.value;t.classList.toggle('bad',!ev(t.value).ok);save();
+}
 function wdYears(){
   const ys=new Set([...CAL_YEARS,...Object.keys(S.workdays||{}),...Object.keys(S.months).map(k=>k.slice(0,4)),String(now.getFullYear()),String(now.getFullYear()+1)]);
   return [...ys].map(Number).sort((a,b)=>a-b);
@@ -623,6 +847,7 @@ function renderSet(){
     </table></div>
     <p class="hint">「依日曆」是用人事行政總處「政府行政機關辦公日曆表」(2023–2027,2025 年為修正版)算出的上班天數,已含補行上班日;你在月曆上自行標記的假日也會算進去。「自訂天數」留白就用日曆的數字,其他年份或公告前可以自己填。</p>
   </div>
+  ${impSetPanel()}
   <div class="panel">
     <h2>備份與還原</h2>
     <p class="hint" style="margin-top:0">資料只存在這支手機的 LINE 裡。要從 Claude 版本搬資料過來:在那邊按「產生並複製備份」,貼到下面再按「匯入」。換裝置或清除瀏覽資料前,請先複製下面的內容存起來;要還原時貼回來再按「匯入」。</p>
@@ -637,6 +862,7 @@ function renderSet(){
   const m=$('#main');
   m.oninput=m.onchange=e=>{
     const t=e.target,row=t.closest('[data-item],[data-ded]');
+    if(t.id&&t.id.startsWith('is-')){impSetInput(t,e.type);return}
     if(t.classList.contains('f-wd')){const y=t.closest('tr').dataset.year;const v=Math.round(ev(t.value).v);
       if(v>0)S.workdays[y]=v;else delete S.workdays[y];save();const w=workdaysFor(y);t.closest('tr').querySelector('.wdh').textContent=w?fmtH(w*8):'—';return}
     if(!row)return;
@@ -668,13 +894,13 @@ function renderSet(){
       const s=JSON.stringify(S);$('#json').value=s;$('#json').select();
       (navigator.clipboard?.writeText(s)||Promise.reject()).then(()=>toast('已複製備份'),()=>toast('請手動複製文字框內容'));
     }else if(t.id==='imp'){
-      try{const o=JSON.parse($('#json').value);if(!o.items||!o.months)throw 0;S=o;save();toast('已匯入');renderSet()}
+      try{const o=JSON.parse($('#json').value);if(o&&o.format==='physio-payroll'){toast('這是居家紀錄的匯出資料,請到「本月」頁的「居家紀錄匯入」匯入');return}if(!o.items||!o.months)throw 0;S=o;S.imports=S.imports||{};save();toast('已匯入');renderSet()}
       catch(_){toast('格式不正確,無法匯入')}
     }else if(t.id==='reimp'){
       if(t.dataset.sure){const r=importHist(true);toast(`已重新匯入 ${r.n} 個月`);setView('set')}
       else{t.dataset.sure=1;t.textContent='再按一次確認(會覆蓋 2023/01–2026/12 的資料)';setTimeout(()=>{t.dataset.sure='';t.textContent='重新匯入 Excel 紀錄'},3000)}
     }else if(t.id==='clr'){
-      if(t.dataset.sure){S.months={};save();toast('已清除月份資料');setView('set')}
+      if(t.dataset.sure){S.months={};S.imports={};save();toast('已清除月份資料');setView('set')}
       else{t.dataset.sure=1;t.textContent='再按一次確認清除';setTimeout(()=>{t.dataset.sure='';t.textContent='清除所有月份資料'},3000)}
     }else if(t.id==='rst'){
       if(t.dataset.sure){S=defaults();save();toast('已全部重設');setView('set')}
