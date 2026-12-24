@@ -160,6 +160,14 @@ summary h2{display:inline}
 .otrow input{width:100%;text-align:right}
 .otrow .amt{text-align:right}
 @media(max-width:520px){.otrow{grid-template-columns:70px minmax(0,1fr) 40px}.otrow .ot-t{grid-column:2/-1}.otrow .amt{grid-column:2}.otrow label:nth-of-type(2){grid-column:1}.otrow .btn{grid-column:3}}
+.xrow{display:grid;grid-template-columns:minmax(0,1fr) 84px 130px 80px 40px;gap:8px;align-items:center;padding:8px 0;border-top:1px solid var(--line);margin-top:8px}
+.xrow .num{text-align:right}
+@media(max-width:520px){.xrow{grid-template-columns:minmax(0,1fr) 84px 40px}.xrow .x-k{grid-column:2/-1}}
+.rzrow{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-top:1px solid var(--line)}
+.rzrow:first-child{border-top:0}
+.rzform{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;border-top:1px solid var(--line);padding-top:12px;margin-top:4px}
+.rzform label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--muted);min-width:0}
+.rzform input,.rzform select{width:100%;color:var(--fg);font-size:15px}
 .tpls{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:10px;font-size:14px}
 .tpls .btn[aria-pressed="true"]{background:var(--accent);color:var(--accent-fg);border-color:var(--accent);font-weight:700}
 .setsub{grid-column:1/-1;display:flex;gap:8px;flex-wrap:wrap;font-size:13px;color:var(--muted)}
@@ -226,7 +234,7 @@ function defaults(){
 let loadBad=false,lsEmpty=false;
 function tidy(s){
   s.workdays=s.workdays||{};for(const[y,v]of Object.entries(OLD_WD))if(s.workdays[y]===v)delete s.workdays[y];
-  delete s.target;s.months=s.months||{};s.imports=s.imports||{};s.deds=s.deds||[];s.tpl=s.tpl||[];
+  delete s.target;s.months=s.months||{};s.imports=s.imports||{};s.deds=s.deds||[];s.tpl=s.tpl||[];s.raises=s.raises||[];
   for(const m of Object.values(s.months))m.days=m.days||{};
   return s;
 }
@@ -273,10 +281,19 @@ const dropRescue=()=>{rescue=null;idb('readwrite',st=>st.delete('rescue')).catch
 // 月份過了就把當時的項目、時薪、扣除額記在該月(snap);之後改設定只影響本月與以後
 const thisYm=()=>{const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')};
 const pick=(o,ks)=>Object.fromEntries(ks.map(k=>[k,o[k]??'']));
-const mkSnap=()=>JSON.parse(JSON.stringify({items:S.items,deds:S.deds,otBase:S.otBase||'',premOn:!!S.premOn}));
+/* 調整排程 S.raises:{id,from:'YYYY-MM',k:'item'|'ded',ref:項目 id,f:'rate'|'def',v}。從 from 那個月起,用 v 取代該欄位 */
+const raisesOf=(k,ref,f)=>S.raises.filter(r=>r.k===k&&r.ref===ref&&r.f===f).sort((a,b)=>a.from<b.from?-1:1);
+function liveCfg(ym){
+  const rs=S.raises.filter(r=>r.from<=ym).sort((a,b)=>a.from<b.from?-1:1);if(!rs.length)return S;
+  const ap=(k,a)=>a.map(o=>{const n={...o};for(const r of rs)if(r.k===k&&r.ref===o.id)n[r.f]=r.v;return n});
+  return {items:ap('item',S.items),deds:ap('ded',S.deds),otBase:S.otBase,premOn:S.premOn};
+}
+// 設定頁直接改數字:已有生效中的調整就改那一筆,否則改原始值
+function setNow(k,o,f,v){const r=raisesOf(k,o.id,f).filter(r=>r.from<=thisYm()).pop();if(r)r.v=v;else o[f]=v}
+const mkSnap=ym=>{const c=liveCfg(ym);return JSON.parse(JSON.stringify({items:c.items,deds:c.deds,otBase:c.otBase||'',premOn:!!c.premOn}))};
 const snapKey=c=>JSON.stringify([c.items.map(i=>pick(i,['id','name','mode','rate','hours','def'])),c.deds.map(d=>pick(d,['id','name','def'])),c.otBase||'',!!c.premOn]);
-function freezePast(){let n=0;const t=thisYm();for(const[ym,m]of Object.entries(S.months))if(ym<t&&!m.hist&&!m.snap){m.snap=mkSnap();n++}return n}
-const cfgOf=ym=>S.months[ym]?.snap||S;
+function freezePast(){let n=0;const t=thisYm();for(const[ym,m]of Object.entries(S.months))if(ym<t&&!m.hist&&!m.snap){m.snap=mkSnap(ym);n++}return n}
+const cfgOf=ym=>S.months[ym]?.snap||liveCfg(ym);
 const itemsOf=ym=>cfgOf(ym).items;
 const dedsOf=ym=>cfgOf(ym).deds;
 
@@ -327,6 +344,12 @@ function calc(ym){
     const e=ev(raw!==undefined&&raw!==''?raw:d.def);
     ded+=e.v;bad+=!e.ok;dl.push({id:d.id,name:d.name,amt:e.v,ok:e.ok});
   }
+  // 只有這個月的項目
+  for(const x of m.xi||[]){
+    const e=ev(x.v),name=x.name.trim()||'其他';bad+=!e.ok;
+    if(x.k==='ded'){ded+=e.v;dl.push({name,amt:e.v,ok:e.ok})}
+    else{const h=ev(x.h);bad+=!h.ok;gross+=e.v;hours+=h.v;lines.push({name,amt:e.v,ok:e.ok,qty:null})}
+  }
   let prem=0;
   if(cfg.premOn){prem=premGroups(ym,lines,true).reduce((t,g)=>t+g.prem+g.tax,0);ded+=prem}
   const net=gross-ded;
@@ -337,7 +360,7 @@ function rateEv(m,it){const r=m.r?.[it.id];return r!==undefined&&String(r).trim(
 function filled(ym){
   const m=S.months[ym];if(!m)return false;if(m.hist)return true;
   const any=o=>Object.values(o||{}).some(v=>String(v??'').trim()!=='');
-  return any(m.q)||any(m.d)||Object.values(m.days||{}).some(any)||(m.ot||[]).some(r=>ev(r.h).v>0)
+  return any(m.q)||any(m.d)||Object.values(m.days||{}).some(any)||(m.ot||[]).some(r=>ev(r.h).v>0)||(m.xi||[]).some(x=>ev(x.v).v)
     ||ev(m.leave).v>0||ev(m.pto).v>0||impOf(ym).some(e=>contrib(e));
 }
 
@@ -405,6 +428,45 @@ function otInput(t){
     else if(t.classList.contains('ot-t'))r.t=t.value;
     else{const d=ev(t.value),good=d.ok&&Number.isInteger(d.v)&&d.v>=1&&d.v<=dim(cur);t.classList.toggle('bad',!good);
       if(good){r.d=d.v;r.t=otSuggest(cur,d.v);$('.ot-t',row).value=r.t}}}
+  save();refreshMonth();return true;
+}
+
+/* ---------- 只有這個月的項目 ---------- */
+let xiOpen=false;
+function xiPanel(ym){
+  const l=S.months[ym]?.xi||[];
+  return `<details class="panel" id="xi"${l.length||xiOpen?' open':''}>
+    <summary><h2>只有這個月的項目</h2> <span class="muted sm" id="xi-sum"></span></summary>
+    ${l.map((x,i)=>`<div class="xrow" data-xi="${i}">
+      <input class="x-name" maxlength="30" aria-label="名稱" placeholder="名稱,例如 年終" value="${esc(x.name)}">
+      <select class="x-k" aria-label="收入或扣除"><option value="inc">收入</option><option value="ded"${x.k==='ded'?' selected':''}>扣除</option></select>
+      <input class="num x-v" inputmode="decimal" aria-label="金額" placeholder="金額或算式" value="${esc(x.v)}">
+      <input class="num x-h" inputmode="decimal" aria-label="時數" placeholder="時數" value="${esc(x.h)}"${x.k==='ded'?' disabled':''}>
+      <button class="btn danger" data-xidel="1" aria-label="刪除${esc(x.name||'這筆')}">✕</button></div>`).join('')}
+    <p style="margin:10px 0 0"><button class="btn" id="xi-add">新增一筆</button></p>
+    <p class="hint">年終、三節獎金、補發差額、預支這類一次性的收入或扣除,不會帶到其他月份。月中才調薪時,可以在這裡補差額,例如 <span class="num">50*40</span>。時數可不填,填了會加進總時數。</p>
+  </details>`;
+}
+function xiRefresh(){
+  const l=S.months[cur]?.xi||[],t=k=>l.filter(x=>(x.k==='ded')===(k==='ded')).reduce((a,x)=>a+ev(x.v).v,0),i=t('inc'),d=t('ded');
+  $('#xi-sum').textContent=l.length?[i?`收入 ${money(i)} 元`:'',d?`扣除 ${money(d)} 元`:''].filter(Boolean).join('・'):'本月沒有';
+  document.querySelectorAll('[data-xi]').forEach(r=>{const x=l[+r.dataset.xi];if(!x)return;$('.x-v',r).classList.toggle('bad',!ev(x.v).ok);$('.x-h',r).classList.toggle('bad',x.k!=='ded'&&!ev(x.h).ok)});
+}
+function xiClick(b){
+  const m=ensure(cur);m.xi=m.xi||[];
+  if(b.id==='xi-add')m.xi.push({k:'inc',name:'',v:'',h:''});
+  else if(b.dataset.xidel)m.xi.splice(+b.closest('[data-xi]').dataset.xi,1);
+  else return;
+  save();xiOpen=true;$('#xi').outerHTML=xiPanel(cur);refreshMonth();
+  if(b.id==='xi-add')[...document.querySelectorAll('.x-name')].pop().focus();
+}
+function xiInput(t){
+  const row=t.closest('[data-xi]');if(!row)return false;
+  const x=ensure(cur).xi?.[+row.dataset.xi];if(!x)return true;
+  if(t.classList.contains('x-name'))x.name=t.value;
+  else if(t.classList.contains('x-v'))x.v=t.value;
+  else if(t.classList.contains('x-h'))x.h=t.value;
+  else{x.k=t.value;const h=$('.x-h',row);h.disabled=x.k==='ded'}
   save();refreshMonth();return true;
 }
 
@@ -618,7 +680,7 @@ let year=now.getFullYear();
 let view='month';
 let selDay=null,selFor=null;
 const todayYm=cur;
-function ensure(ym){const m=S.months[ym]||(S.months[ym]={q:{},r:{},d:{},days:{},leave:'',pto:'',note:''});m.days=m.days||{};if(ym<thisYm()&&!m.hist&&!m.snap)m.snap=mkSnap();return m}
+function ensure(ym){const m=S.months[ym]||(S.months[ym]={q:{},r:{},d:{},days:{},leave:'',pto:'',note:''});m.days=m.days||{};if(ym<thisYm()&&!m.hist&&!m.snap)m.snap=mkSnap(ym);return m}
 function toast(msg){const t=$('#toast');t.textContent=msg;t.hidden=false;clearTimeout(toast.t);toast.t=setTimeout(()=>t.hidden=true,Math.max(1800,msg.length*110))}
 // 需要按兩次的按鈕:第一次換成確認文字,4 秒內再按才執行
 function arm(b,msg){if(b.dataset.sure)return true;const o=b.textContent;b.dataset.sure=1;b.textContent=msg;setTimeout(()=>{delete b.dataset.sure;b.textContent=o},4000);return false}
@@ -683,19 +745,20 @@ function impInput(t){
 function renderMonth(){
   const m=S.months[cur]||{q:{},r:{},d:{}};
   if(m.hist){renderHist(m);return}
-  const old=m.snap&&snapKey(m.snap)!==snapKey(mkSnap());
+  const old=m.snap&&snapKey(m.snap)!==snapKey(mkSnap(cur));
+  const upAt=id=>{const r=S.raises.find(r=>r.k==='item'&&r.ref===id&&r.from===cur);return r?'・本月起調整':''};
   const itemRows=itemsOf(cur).map(it=>{
     const raw=m.q?.[it.id]??'';
     const rate=m.r?.[it.id]??'';
     if(it.mode==='rate'){
       return `<div class="row" data-item="${it.id}">
-        <div class="nm">${esc(it.name)}<small data-orig="時數 × 時薪${it.hours?'・計入總時數':''}">時數 × 時薪${it.hours?'・計入總時數':''}</small><small class="impn" hidden></small></div>
+        <div class="nm">${esc(it.name)}<small data-orig="時數 × 時薪${it.hours?'・計入總時數':''}${upAt(it.id)}">時數 × 時薪${it.hours?'・計入總時數':''}${upAt(it.id)}</small><small class="impn" hidden></small></div>
         <input class="num q" inputmode="decimal" aria-label="${esc(it.name)}時數" placeholder="${esc(it.def||'時數')}" value="${esc(raw)}">
         <input class="num r" inputmode="decimal" aria-label="${esc(it.name)}時薪" placeholder="${it.rate}" value="${esc(rate)}">
         <div class="amt num"></div></div>`;
     }
     return `<div class="row" data-item="${it.id}">
-      <div class="nm">${esc(it.name)}<small>金額,可輸入算式</small><small class="impn" hidden></small></div>
+      <div class="nm">${esc(it.name)}<small>金額,可輸入算式${upAt(it.id)}</small><small class="impn" hidden></small></div>
       <input class="num q" style="grid-column:span 2" inputmode="decimal" aria-label="${esc(it.name)}金額" placeholder="${esc(it.def||'0')}" value="${esc(raw)}">
       <div class="amt num"></div></div>`;
   }).join('');
@@ -734,6 +797,7 @@ function renderMonth(){
         ${dedRows}
         <div class="row simple" id="premline" hidden><div class="nm">補充保費與扣繳<small>試算值</small></div><span></span><div class="amt num minus"></div></div>
       </div>
+      ${xiPanel(cur)}
       ${premPanel()}
       <div class="panel">
         <h2>出勤紀錄(僅記錄,不影響薪資)</h2>
@@ -755,21 +819,24 @@ function renderMonth(){
     const p=S.months[shift(cur,-1)],now0=S.months[cur];
     if(!p){toast('上個月沒有資料');return}
     if(filled(cur)&&!arm(e.currentTarget,'本月已有資料,再按一次覆蓋'))return;
-    const c=JSON.parse(JSON.stringify(p));c.note='';c.leave='';c.pto='';c.days={};delete c.ot;delete c.impLock;
+    const c=JSON.parse(JSON.stringify(p));c.note='';c.leave='';c.pto='';c.days={};delete c.ot;delete c.xi;delete c.impLock;
+    // 這個月開始有調整的欄位不沿用上月手動填的數字,不然新金額會被蓋掉
+    for(const r of S.raises)if(r.from===cur){const o=r.k==='ded'?c.d:r.f==='rate'?c.r:c.q;if(o)delete o[r.ref]}
     if(now0?.impLock)c.impLock=true;
     if(cur>=thisYm())delete c.snap;
     S.months[cur]=c;save();renderMonth();toast('已複製上個月內容');
   };
   const rs=$('#resnap');if(rs)rs.onclick=()=>{
-    const a=calc(cur).net,keep=m.snap;m.snap=mkSnap();const b=calc(cur).net;m.snap=keep;
+    const a=calc(cur).net,keep=m.snap;m.snap=mkSnap(cur);const b=calc(cur).net;m.snap=keep;
     if(!arm(rs,`再按一次:實領 ${money(a)} → ${money(b)}`))return;
-    m.snap=mkSnap();save();renderMonth();toast('這個月已改用目前的設定')};
+    m.snap=mkSnap(cur);save();renderMonth();toast('這個月已改用目前的設定')};
   const mm=$('#main');
   mm.onclick=e=>{
     const b=e.target.closest('button');if(!b)return;
     if(b.closest('#imp')){impClick(b);return}
     const mo=()=>ensure(cur);
     if(b.closest('#ot')){otClick(b);return}
+    if(b.closest('#xi')){xiClick(b);return}
     if(b.dataset.day){selDay=Number(b.dataset.day);
       const t=paint&&S.tpl.find(x=>x.id===paint);
       if(t){const m=mo(),v=tplFor(t);
@@ -804,7 +871,7 @@ function renderMonth(){
     save();renderCal();renderDay();refreshMonth();
   };
   mm.oninput=e=>{
-    const t=e.target;if(otInput(t))return;if(!(t instanceof HTMLInputElement||t instanceof HTMLTextAreaElement))return;
+    const t=e.target;if(otInput(t)||xiInput(t))return;if(!(t instanceof HTMLInputElement||t instanceof HTMLTextAreaElement))return;
     if(impInput(t))return;
     const dr=t.closest('[data-dayitem]');
     if(dr){
@@ -944,7 +1011,7 @@ function refreshMonth(){
   $('#s-ded').textContent='−'+money(c.ded);
   $('#s-hours').textContent=fmtH(c.hours)+' 小時';
   $('#s-avg').textContent=fmtAvg(c.avg);
-  if(!c.hist){otRefresh(c);premRefresh(c)}
+  if(!c.hist){otRefresh(c);xiRefresh();premRefresh(c)}
   const nb=$('#s-bad');nb.hidden=!c.bad;nb.textContent=`有 ${c.bad} 個欄位看不懂(紅框),先當 0 算。`;
   const ne=$('#s-empty');ne.hidden=filled(cur);ne.textContent='這個月還沒填薪資,不會算進年度統計。';
 }
@@ -1113,6 +1180,7 @@ function checkBackup(text){
     for(const[d,v]of Object.entries(obj(m.days)||{}))if(+d>=1&&+d<=dim(ym)&&obj(v))n.days[+d]=vals(v);
     if(m.hist){if(obj(m.hist))n.hist={inc:pairs(m.hist.inc),ded:pairs(m.hist.ded),hrs:pairs(m.hist.hrs)};else delete n.hist}
     if(m.ot)n.ot=keep(m.ot,r=>OT_T[r.t]).map(r=>({d:num(r.d),t:r.t,h:str(r.h,50)}));
+    if(m.xi)n.xi=keep(m.xi,()=>true).map(x=>({k:x.k==='ded'?'ded':'inc',name:str(x.name,30),v:str(x.v,200),h:str(x.h,50)}));
     if(m.snap){if(obj(m.snap)&&Array.isArray(m.snap.items))n.snap={...m.snap,items:items(m.snap.items),deds:deds(m.snap.deds)};else delete n.snap}
     out.months[ym]=n;
   }
@@ -1120,6 +1188,7 @@ function checkBackup(text){
     if(!obj(e)||e.src!==k||!/^\d{4}-\d{2}-\d{2}$/.test(e.date)||e.ym!==e.date.slice(0,7)||!['visit','receipt','trip'].includes(e.kind)||(e.kind==='visit'&&!Array.isArray(e.rc))){skip++;continue}
     out.imports[k]=e;
   }
+  out.raises=keep(o.raises,r=>okId(r.id)&&okId(r.ref)&&/^\d{4}-(0[1-9]|1[0-2])$/.test(r.from)&&['item','ded'].includes(r.k)&&['rate','def'].includes(r.f)).map(r=>({id:r.id,from:r.from,k:r.k,ref:r.ref,f:r.f,v:r.f==='rate'?num(r.v):str(r.v,200)}));
   out.tpl=keep(o.tpl,t=>okId(t.id)&&obj(t.v)).map(t=>({id:t.id,name:str(t.name,12),v:vals(t.v)}));
   for(const k of ['workdays','hol','impSet','law'])if(k in out&&!obj(out[k]))delete out[k];
   if(out.workdays)out.workdays=Object.fromEntries(Object.entries(out.workdays).filter(([y,v])=>/^\d{4}$/.test(y)&&Number(v)>0).map(([y,v])=>[y,Number(v)]));
@@ -1186,6 +1255,80 @@ function wdYears(){
   const ys=new Set([...CAL_YEARS,...Object.keys(S.workdays||{}),...Object.keys(S.months).map(k=>k.slice(0,4)),String(now.getFullYear()),String(now.getFullYear()+1)]);
   return [...ys].map(Number).sort((a,b)=>a-b);
 }
+/* ---------- 調整排程 ---------- */
+const rzVal=(o,f)=>f==='rate'?Number(o.rate)||0:ev(o.def).v;
+const rzField=(k,o)=>k==='item'&&o.mode==='rate'?'rate':'def';
+function raiseList(){
+  const l=[...S.raises].sort((a,b)=>a.from<b.from?-1:a.from>b.from?1:0),t=thisYm();
+  if(!l.length)return '<p class="hint" style="margin-top:0">還沒有安排調整。</p>';
+  return l.map(r=>{
+    const o=(r.k==='item'?S.items:S.deds).find(x=>x.id===r.ref);if(!o)return '';
+    const prev=raisesOf(r.k,r.ref,r.f).filter(x=>x.from<r.from).pop(),a=rzVal(prev?{[r.f]:prev.v}:o,r.f),b=rzVal({[r.f]:r.v},r.f);
+    return `<div class="rzrow" data-rz="${r.id}"><span><b>${esc(o.name)}</b> <span class="num">${fmtH(a)} → ${fmtH(b)}</span><small class="muted" style="display:block">${r.from.replace('-','/')} 起・${r.from>t?'還沒到':'已生效'}</small></span>
+      <button class="btn danger" data-rzdel="1" aria-label="刪除${esc(o.name)}的調整">✕</button></div>`}).join('');
+}
+function raisePanel(){
+  const o=(k,x)=>`<option value="${k}:${x.id}">${esc(x.name)}${k==='ded'?'(扣除)':x.mode==='rate'?'(時薪)':'(每月金額)'}</option>`;
+  return `<div class="panel" id="raise"><h2>調薪與金額調整</h2>
+    <div id="rz-list">${raiseList()}</div>
+    <div class="rzform">
+      <label>從哪個月開始<input type="month" id="rz-from" value="${shift(thisYm(),1)}"></label>
+      <label>調整項目<select id="rz-ref"><option value="all">全部時薪項目</option>${S.items.map(x=>o('item',x)).join('')}${S.deds.map(x=>o('ded',x)).join('')}</select></label>
+      <label>方式<select id="rz-how"><option value="pct">加減 %</option><option value="add">加減金額</option><option value="set">改成</option></select></label>
+      <label>數字<input class="num" id="rz-n" inputmode="text" placeholder="例如 3 或 -3"></label>
+    </div>
+    <p class="hint" id="rz-pre" aria-live="polite"></p>
+    <p style="margin:10px 0 0"><button class="btn primary" id="rz-add">加入調整</button></p>
+    <p class="hint">時間到了會自動換成新金額,之前的月份不變。開始月份也可以選過去的月份,會重算那之後的月份。% 算出來會四捨五入到整數。刪除已生效的調整時,已經過去的月份保留原來算好的數字。</p></div>`;
+}
+// 依表單算出要加入的調整與影響範圍
+function raisePlan(){
+  const from=$('#rz-from').value,ref=$('#rz-ref').value,how=$('#rz-how').value,raw=$('#rz-n').value,n=ev(raw.replace(/[%％]\s*$/,''));
+  if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(from))return {msg:'請選開始的月份。'};
+  if(n.empty)return {msg:''};
+  if(!n.ok)return {msg:'數字看不懂。',err:1};
+  if(ref==='all'&&how==='set')return {msg:'「全部時薪項目」請用加減 % 或加減金額。',err:1};
+  const cfg=cfgOf(from),live=liveCfg(from),out=[];
+  const list=ref==='all'?S.items.filter(i=>i.mode==='rate'&&rzVal(live.items.find(x=>x.id===i.id),'rate')>0).map(i=>['item',i]):[[ref.split(':')[0],(ref.startsWith('ded')?S.deds:S.items).find(x=>x.id===ref.slice(ref.indexOf(':')+1))]];
+  for(const[k,o]of list){
+    if(!o)continue;const f=rzField(k,o),key=k==='ded'?'deds':'items';
+    // 以那個月實際用的金額為準;那個月沒有這個項目才用排程上的
+    const a=rzVal(cfg[key].find(x=>x.id===o.id&&rzField(k,x)===f)||live[key].find(x=>x.id===o.id),f);
+    const b=how==='set'?n.v:how==='add'?Math.round((a+n.v)*100)/100:Math.round(a*(100+n.v)/100);
+    if(f==='rate'&&b<0)return {msg:`${o.name}調整後會變成負的。`,err:1};
+    out.push({k,ref:o.id,f,name:o.name,a,b});
+  }
+  if(!out.length)return {msg:'沒有可以調整的項目。',err:1};
+  // 過去月份要一起重算的範圍:到同一項目的下一次調整為止
+  const past=new Set(),lock=new Set(),own=new Set(),t=thisYm();
+  for(const x of out){
+    const next=raisesOf(x.k,x.ref,x.f).find(r=>r.from>from)?.from||'9999-99';
+    x.months=[];
+    for(const[ym,m]of Object.entries(S.months)){
+      if(ym<from||ym>=next||m.hist)continue;
+      const has=!m.snap||m.snap[x.k==='ded'?'deds':'items'].some(i=>i.id===x.ref&&rzField(x.k,i)===x.f);if(!has)continue;
+      if(m.snap&&m.impLock){lock.add(ym);continue}
+      if(String((x.k==='ded'?m.d:x.f==='rate'?m.r:m.q)?.[x.ref]??'').trim()!=='')own.add(ym);
+      if(m.snap){x.months.push(ym);past.add(ym)}
+    }
+  }
+  const fm=q=>[...q].sort().map(y=>y.replace('-','/')).join('、');
+  return {from,out,past,msg:`${from.replace('-','/')} 起:`+out.map(x=>`${x.name} ${fmtH(x.a)} → ${fmtH(x.b)}`).join('、')+'。'
+    +(past.size?`會重算過去的 ${fm(past)}。`:'')+(lock.size?`${fm(lock)} 已鎖定,不會變。`:'')+(own.size?`${fm(own)} 自己填過這一欄,會維持你填的數字。`:'')};
+}
+function raisePreview(){const p=raisePlan(),e=$('#rz-pre');e.textContent=p.msg;e.style.color=p.err?'var(--minus)':'';$('#rz-add').disabled=!p.out}
+function raiseAdd(b){
+  const p=raisePlan();if(!p.out)return;
+  if(p.past.size){if(!arm(b,`再按一次:重算 ${p.past.size} 個過去月份`))return;stash('調整')}
+  for(const x of p.out){
+    const v=x.f==='rate'?x.b:String(x.b);
+    S.raises=S.raises.filter(r=>!(r.k===x.k&&r.ref===x.ref&&r.f===x.f&&r.from===p.from));
+    S.raises.push({id:uid(),from:p.from,k:x.k,ref:x.ref,f:x.f,v});
+    for(const ym of x.months){const c=S.months[ym].snap,o=c[x.k==='ded'?'deds':'items'].find(i=>i.id===x.ref);if(o)o[x.f]=v}
+  }
+  save();renderSet();toast('已加入調整');$('#raise').scrollIntoView({block:'nearest'});
+}
+
 function lawPanel(){
   const y=now.getFullYear();
   return `<div class="panel"><h2>加班費、補充保費與扣繳</h2>
@@ -1199,13 +1342,13 @@ function lawPanel(){
 }
 function renderSet(){
   if(freezePast())save();
-  const und=readUndo();
+  const und=readUndo(),nowCfg=liveCfg(thisYm());
   $('#main').innerHTML=`
-  <p class="hint" style="margin:0 0 12px">改這裡的項目、時薪和扣除額,只影響本月和之後的月份。過去的月份保留當時的數字。</p>
+  <p class="hint" style="margin:0 0 12px">改這裡的項目、時薪和扣除額,只影響本月和之後的月份。過去的月份保留當時的數字。要預約之後的調薪,或補調過去的月份,用下面的「調薪與金額調整」。</p>
   <div class="panel">
     <h2>收入項目</h2>
     <div class="sethead"><span>名稱</span><span>算法</span><span>預設時薪</span><span>計時數</span><span>每月預設值</span><span></span></div>
-    ${S.items.map(it=>`<div class="setrow" data-item="${it.id}">
+    ${nowCfg.items.map(it=>`<div class="setrow" data-item="${it.id}">
       <input class="f-name" aria-label="名稱" value="${esc(it.name)}">
       <select class="f-mode" aria-label="算法"><option value="rate"${it.mode==='rate'?' selected':''}>時數 × 時薪</option><option value="amount"${it.mode==='amount'?' selected':''}>直接輸入金額</option></select>
       <input class="f-rate num" aria-label="預設時薪" inputmode="decimal" value="${it.rate}"${it.mode==='rate'?'':' disabled'}>
@@ -1220,12 +1363,13 @@ function renderSet(){
   <div class="panel">
     <h2>扣除項目</h2>
     <div class="sethead ded"><span>名稱</span><span>每月預設金額</span><span></span></div>
-    ${S.deds.map(d=>`<div class="setrow ded" data-ded="${d.id}">
+    ${nowCfg.deds.map(d=>`<div class="setrow ded" data-ded="${d.id}">
       <input class="f-name" aria-label="名稱" value="${esc(d.name)}">
       <input class="f-def num" aria-label="預設金額" inputmode="decimal" value="${esc(d.def)}">
       <button class="btn danger f-del" aria-label="刪除${esc(d.name)}">✕</button></div>`).join('')}
     <p style="margin:12px 0 0"><button class="btn primary" id="adddeb">新增扣除項目</button></p>
   </div>
+  ${raisePanel()}
   <div class="panel">
     <h2>年度上班天數</h2>
     <div class="tablewrap"><table style="min-width:0;max-width:420px">
@@ -1263,6 +1407,7 @@ function renderSet(){
     if(t.id&&t.id.startsWith('is-')){impSetInput(t,e.type);return}
     if(t.classList.contains('f-wd')){const y=t.closest('tr').dataset.year;const v=Math.round(ev(t.value).v);
       if(v>0)S.workdays[y]=v;else delete S.workdays[y];save();const w=workdaysFor(y);t.closest('tr').querySelector('.wdh').textContent=w?fmtH(w*8):'—';return}
+    if(t.id.startsWith('rz-')){raisePreview();return}
     if(t.id==='ot-def'){S.otBase=t.value;t.classList.toggle('bad',!ev(t.value).ok);save();return}
     if(t.id==='prem-on'){S.premOn=t.checked;save();return}
     if(t.classList.contains('f-law')){const y=t.closest('tr').dataset.law,e2=ev(t.value);t.classList.toggle('bad',!e2.ok);S.law=S.law||{};S.law[y]=S.law[y]||{};
@@ -1272,27 +1417,31 @@ function renderSet(){
       const it=S.items.find(x=>x.id===row.dataset.item);
       if(t.classList.contains('f-name'))it.name=t.value;
       else if(t.classList.contains('f-mode')){it.mode=t.value;save();renderSet();return}
-      else if(t.classList.contains('f-rate')){const r=ev(t.value);t.classList.toggle('bad',!r.ok);if(r.ok)it.rate=r.v}
+      else if(t.classList.contains('f-rate')){const r=ev(t.value);t.classList.toggle('bad',!r.ok);if(r.ok)setNow('item',it,'rate',r.v)}
       else if(t.classList.contains('f-cat'))it.cat=t.value;
       else if(t.classList.contains('f-payer'))it.payer=t.value;
       else if(t.classList.contains('f-hours'))it.hours=t.checked;
-      else if(t.classList.contains('f-def')){it.def=t.value;t.classList.toggle('bad',!ev(t.value).ok)}
+      else if(t.classList.contains('f-def')){setNow('item',it,'def',t.value);t.classList.toggle('bad',!ev(t.value).ok)}
     }else{
       const d=S.deds.find(x=>x.id===row.dataset.ded);
       if(t.classList.contains('f-name'))d.name=t.value;
-      else if(t.classList.contains('f-def')){d.def=t.value;t.classList.toggle('bad',!ev(t.value).ok)}
+      else if(t.classList.contains('f-def')){setNow('ded',d,'def',t.value);t.classList.toggle('bad',!ev(t.value).ok)}
     }
-    save();
+    save();$('#rz-list').innerHTML=raiseList();raisePreview();
   };
+  raisePreview();
   m.onclick=e=>{
     const t=e.target.closest('button');if(!t)return;
     const row=t.closest('[data-item],[data-ded]');
     if(t.classList.contains('f-del')&&row){
       if(!arm(t,'刪除?'))return;
+      S.raises=S.raises.filter(r=>!(r.k===(row.dataset.item?'item':'ded')&&r.ref===(row.dataset.item||row.dataset.ded)));
       if(row.dataset.item)S.items=S.items.filter(x=>x.id!==row.dataset.item);
       else S.deds=S.deds.filter(x=>x.id!==row.dataset.ded);
       save();renderSet();return;
     }
+    if(t.id==='rz-add'){raiseAdd(t);return}
+    if(t.dataset.rzdel){if(!arm(t,'刪除?'))return;const id=t.closest('[data-rz]').dataset.rz;S.raises=S.raises.filter(r=>r.id!==id);save();renderSet();toast('已刪除這筆調整');return}
     if(t.id==='additem'){S.items.push({id:uid(),name:'新項目',mode:'amount',rate:0,hours:false,def:''});save();renderSet()}
     else if(t.id==='adddeb'){S.deds.push({id:uid(),name:'新扣除',def:''});save();renderSet()}
     else if(t.id==='exp')copyBackup();
